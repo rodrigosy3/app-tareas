@@ -19,6 +19,45 @@ const PERIOD_LABELS: Record<Period, string> = {
   all: "Todas",
 };
 
+const LOCAL_STORAGE_KEY = "app_tareas_local";
+
+function getLocalTasks(): Task[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Task[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalTasks(tasks: Task[]): void {
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(tasks));
+  } catch {
+    // Ignorar errores de cuota
+  }
+}
+
+function filterLocalTasks(tasks: Task[], period: Period, ref: string): Task[] {
+  if (period === "all") return tasks;
+  if (period === "day") return tasks.filter((t) => t.due_date === ref);
+  if (period === "month") {
+    return tasks.filter((t) => t.due_date.slice(0, 7) === ref.slice(0, 7));
+  }
+  if (period === "year") {
+    return tasks.filter((t) => t.due_date.slice(0, 4) === ref.slice(0, 4));
+  }
+  const d = new Date(`${ref}T00:00:00Z`);
+  const day = d.getUTCDay() || 7;
+  const start = new Date(d);
+  start.setUTCDate(d.getUTCDate() - (day - 1));
+  const end = new Date(start);
+  end.setUTCDate(start.getUTCDate() + 7);
+  const startStr = start.toISOString().slice(0, 10);
+  const endStr = end.toISOString().slice(0, 10);
+  return tasks.filter((t) => t.due_date >= startStr && t.due_date < endStr);
+}
+
 export default function App() {
   const today = new Date().toISOString().slice(0, 10);
   const [period, setPeriod] = useState<Period>("day");
@@ -26,6 +65,7 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localMode, setLocalMode] = useState(false);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -37,11 +77,13 @@ export default function App() {
     try {
       const params = new URLSearchParams({ period, date: refDate });
       const res = await fetch(`/api/tasks?${params.toString()}`);
-      if (!res.ok) throw new Error("No se pudieron cargar las tareas");
+      if (!res.ok) throw new Error("API no disponible");
       const data = (await res.json()) as Task[];
       setTasks(data);
-    } catch (err) {
-      setError((err as Error).message);
+      setLocalMode(false);
+    } catch {
+      setLocalMode(true);
+      setTasks(filterLocalTasks(getLocalTasks(), period, refDate));
     } finally {
       setLoading(false);
     }
@@ -54,6 +96,23 @@ export default function App() {
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
+    if (localMode) {
+      const all = getLocalTasks();
+      const nextId = all.reduce((max, t) => Math.max(max, t.id), 0) + 1;
+      all.unshift({
+        id: nextId,
+        title: title.trim(),
+        description: description.trim() || null,
+        completed: false,
+        due_date: dueDate,
+        created_at: new Date().toISOString(),
+      });
+      saveLocalTasks(all);
+      setTitle("");
+      setDescription("");
+      setTasks(filterLocalTasks(all, period, refDate));
+      return;
+    }
     try {
       const res = await fetch("/api/tasks", {
         method: "POST",
@@ -74,6 +133,14 @@ export default function App() {
   }
 
   async function handleToggle(task: Task) {
+    if (localMode) {
+      const all = getLocalTasks().map((t) =>
+        t.id === task.id ? { ...t, completed: !t.completed } : t
+      );
+      saveLocalTasks(all);
+      setTasks(filterLocalTasks(all, period, refDate));
+      return;
+    }
     try {
       const res = await fetch(`/api/tasks/${task.id}`, {
         method: "PATCH",
@@ -88,6 +155,12 @@ export default function App() {
   }
 
   async function handleDelete(id: number) {
+    if (localMode) {
+      const all = getLocalTasks().filter((t) => t.id !== id);
+      saveLocalTasks(all);
+      setTasks(filterLocalTasks(all, period, refDate));
+      return;
+    }
     try {
       const res = await fetch(`/api/tasks/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Error al eliminar la tarea");
@@ -161,6 +234,12 @@ export default function App() {
           />
         )}
       </section>
+
+      {localMode && (
+        <div className="subtitle">
+          Modo local activo (usando localStorage del navegador).
+        </div>
+      )}
 
       {error && <div className="error">{error}</div>}
 
